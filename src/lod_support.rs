@@ -113,6 +113,12 @@ impl DphSource {
         let Some(block) = parsed.block else {
             return ResolvedMapping { biome, ..air };
         };
+        // Air blocks are ordinary mapping entries on the wire (`minecraft:air`
+        // rather than the `_DH-BSW_AIR` form), so resolution, not parsing,
+        // recognizes them: they occlude but emit no span.
+        if matches!(block.as_str(), "minecraft:air" | "minecraft:void_air" | "minecraft:cave_air") {
+            return ResolvedMapping { biome, ..air };
+        }
         let properties: Vec<(&str, &str)> = parsed
             .properties
             .iter()
@@ -153,7 +159,14 @@ impl DphSource {
                 // what the fallback knows stands in until it is back.
                 return fallback.grid(x, z, stride, side);
             }
-            Err(EnsureError::Timeout) => return Vec::new(),
+            Err(EnsureError::Timeout) => {
+                static TIMEOUTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let n = TIMEOUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if *distant_horizons_support_horizon_support::session::DEBUG_ENABLED && (n < 4 || n % 32 == 0) {
+                    eprintln!("[dhs] tile ({x},{z}) timed out waiting for sections; {}", distant_horizons_support_horizon_support::session::diag_summary());
+                }
+                return Vec::new();
+            }
         };
 
         // Decode every section once, then convert the tile's columns. The
@@ -179,6 +192,19 @@ impl DphSource {
                 let bz = z + dz as i32 * stride;
                 columns.push(self.cell(&sections, bx, bz, width));
             }
+        }
+        // Diagnostics: every 32nd tile reports how much of it came from Distant
+        // Horizons sections, so the game log shows the live data path.
+        static TILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let tile_n = TILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if *distant_horizons_support_horizon_support::session::DEBUG_ENABLED && (tile_n < 8 || tile_n % 32 == 0) {
+            let filled = columns.iter().filter(|c| !c.spans.as_slice().is_empty()).count();
+            eprintln!(
+                "[dhs] tile ({x},{z}) stride {stride}: {filled}/{} columns filled from {} sections; {}",
+                columns.len(),
+                sections.len(),
+                distant_horizons_support_horizon_support::session::diag_summary(),
+            );
         }
         columns
     }

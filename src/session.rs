@@ -10,9 +10,46 @@ use std::time::{Duration, Instant};
 pub const RENDER_DISTANCE_CHUNKS: i32 = 256;
 const MAX_BUFFER_BYTES: usize = 32 << 20;
 const MAX_OPEN_BUFFERS: usize = 256;
-const MAX_SECTIONS: usize = 256;
+const MAX_SECTIONS: usize = 2048;
 const TILE_WAIT: Duration = Duration::from_secs(10);
 const RETRY_EMPTY_SESSION: Duration = Duration::from_millis(500);
+
+
+
+/// Diagnostic logging is opt-in: `DHS_DEBUG=1` in the environment turns on
+/// the rate-limited `[dhs]` lines; the counters run either way.
+pub static DEBUG_ENABLED: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var("DHS_DEBUG").is_ok_and(|v| v != "0"));
+
+pub fn debug_enabled() -> bool {
+    *DEBUG_ENABLED
+}
+
+// Diagnostic counters for live verification: state transitions and every
+// 32nd network event print once, so a broken link in the chain is visible
+// in the game log without drowning it.
+pub static DIAG_CONFIGS: AtomicU64 = AtomicU64::new(0);
+pub static DIAG_LEVELINITS: AtomicU64 = AtomicU64::new(0);
+pub static DIAG_RESPONSES: AtomicU64 = AtomicU64::new(0);
+pub static DIAG_DATA: AtomicU64 = AtomicU64::new(0);
+pub static DIAG_EMPTY: AtomicU64 = AtomicU64::new(0);
+pub static DIAG_DECODE_OK: AtomicU64 = AtomicU64::new(0);
+pub static DIAG_DECODE_ERR: AtomicU64 = AtomicU64::new(0);
+pub static DIAG_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+pub fn diag_summary() -> String {
+    format!(
+        "configs={} levelinits={} requests={} responses={} data={} empty={} decode_ok={} decode_err={}",
+        DIAG_CONFIGS.load(Ordering::Relaxed),
+        DIAG_LEVELINITS.load(Ordering::Relaxed),
+        DIAG_REQUESTS.load(Ordering::Relaxed),
+        DIAG_RESPONSES.load(Ordering::Relaxed),
+        DIAG_DATA.load(Ordering::Relaxed),
+        DIAG_EMPTY.load(Ordering::Relaxed),
+        DIAG_DECODE_OK.load(Ordering::Relaxed),
+        DIAG_DECODE_ERR.load(Ordering::Relaxed),
+    )
+}
 
 static STATE: std::sync::LazyLock<Mutex<Session>> = std::sync::LazyLock::new(|| Mutex::new(Session::new()));
 static CHANGED: Condvar = Condvar::new();
@@ -204,6 +241,10 @@ pub fn on_payload(data: &[u8]) {
             state.clear_level();
         }
         Message::SessionConfig(config) => {
+            let n = DIAG_CONFIGS.fetch_add(1, Ordering::Relaxed);
+            if *DEBUG_ENABLED && n < 5 {
+                eprintln!("[dhs] session config: {:?}", config);
+            }
             state.config = Some(config);
             CHANGED.notify_all();
         }
@@ -213,6 +254,10 @@ pub fn on_payload(data: &[u8]) {
             ..
         } => {
             if state.dimension.as_deref() == Some(dimension.as_str()) {
+                let n = DIAG_LEVELINITS.fetch_add(1, Ordering::Relaxed);
+                if *DEBUG_ENABLED && n < 5 {
+                    eprintln!("[dhs] level init for {dimension}");
+                }
                 state.level_key = Some(level_key);
                 CHANGED.notify_all();
             }
@@ -292,7 +337,9 @@ pub fn on_payload(data: &[u8]) {
             };
             state.retry_delay.remove(&pos);
             state.retry_at.remove(&pos);
+            DIAG_RESPONSES.fetch_add(1, Ordering::Relaxed);
             if has_data {
+                DIAG_DATA.fetch_add(1, Ordering::Relaxed);
                 if let Some(dto) = state.buffers.remove(&buffer_id)
                     && dto_matches(&dto, pos)
                 {
@@ -306,6 +353,7 @@ pub fn on_payload(data: &[u8]) {
                     state.sections.remove(&pos);
                 }
             } else {
+                DIAG_EMPTY.fetch_add(1, Ordering::Relaxed);
                 // With no prior copy this is the server's empty-section answer;
                 // with one it is the sync answer "your copy is current".
                 let old = state.sections.get(&pos).and_then(|entry| entry.data.clone());
@@ -449,6 +497,10 @@ pub fn ensure_sections(positions: &[i64]) -> Result<Vec<Option<Arc<Vec<u8>>>>, E
             }
             let tracker = state.next_tracker;
             state.next_tracker = state.next_tracker.wrapping_add(1).max(1);
+            let n = DIAG_REQUESTS.fetch_add(1, Ordering::Relaxed);
+            if *DEBUG_ENABLED && (n < 4 || n.is_multiple_of(256)) {
+                eprintln!("[dhs] requesting section {pos} ({}); {}", n + 1, diag_summary());
+            }
             state.pending.insert(tracker, pos);
 insert_status(&mut state, pos, EntryStatus::Requested, None);
             state.outgoing.push_back(dh::encode(&Message::FullDataSourceRequest {
@@ -481,7 +533,7 @@ static DECODED: std::sync::LazyLock<DecodedCache> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Decoded sections kept across tiles; decoding is the expensive part
 /// (decompression), while conversion is cheap and per-tile.
-const MAX_DECODED: usize = 48;
+const MAX_DECODED: usize = 512;
 
 /// The decoded form of `dto`, cached by section position while the same DTO
 /// is current. The pointer identity of the stored DTO decides: a partial
@@ -500,7 +552,19 @@ pub fn decoded_section(
             return Some(section.clone());
         }
     }
-    let section = Arc::new(crate::fulldata::decode(dto).ok()?);
+    let section = match crate::fulldata::decode(dto) {
+        Ok(section) => {
+            DIAG_DECODE_OK.fetch_add(1, Ordering::Relaxed);
+            Arc::new(section)
+        }
+        Err(e) => {
+            let n = DIAG_DECODE_ERR.fetch_add(1, Ordering::Relaxed);
+            if *DEBUG_ENABLED && (n < 8 || n.is_multiple_of(64)) {
+                eprintln!("[dhs] section decode failed: {e}");
+            }
+            return None;
+        }
+    };
     let mut cache = DECODED.lock().unwrap();
     if cache.len() >= MAX_DECODED {
         // Sections are re-decoded on demand, so a full clear is the

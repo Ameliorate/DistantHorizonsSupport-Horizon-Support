@@ -6,7 +6,6 @@
 
 use crate::dh::{Reader, SECTION_DETAIL, section_detail};
 use std::fmt;
-use std::io::Read;
 
 pub const FORMAT_VERSION: u8 = 3;
 pub const COMPRESSION_NONE: u8 = 0;
@@ -16,7 +15,6 @@ pub const SIDE: usize = 64;
 pub const MAX_DECOMPRESSED: usize = 64 << 20;
 const MAX_POINTS: usize = 1 << 21;
 const MAX_MAPPINGS: usize = 1 << 20;
-const XZ_DICT_MAX: usize = 64 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodeError(pub String);
@@ -140,28 +138,31 @@ pub fn decompress(mode: u8, input: &[u8]) -> Result<Vec<u8>, DecodeError> {
     if mode != COMPRESSION_LZMA2 {
         return Err(error(format!("unsupported compression mode {mode}")));
     }
-    let decoder = xz4rust::XzDecoder::in_heap_with_alloc_dict_size(
-        xz4rust::DICT_SIZE_PROFILE_6,
-        XZ_DICT_MAX,
-    );
-    let mut xz = xz4rust::XzReader::new_with_buffer_size_and_decoder(
-        std::io::Cursor::new(input.to_vec()),
-        std::num::NonZeroUsize::new(8192).unwrap(),
-        decoder,
-    );
-    let mut out = Vec::new();
-    let mut buf = [0u8; 8192];
+    // The plugin flushes but never closes its XZ output streams, so the wire
+    // blobs lack the xz index and footer: input exhaustion is the real end
+    // of a blob, and the stream's own end state is never reached. Decoding
+    // feeds input until it is gone rather than until the stream finishes.
+    let mut stream = xz2::stream::Stream::new_stream_decoder(u64::MAX, 0)
+        .map_err(|e| error(format!("xz decoder init failed: {e}")))?;
+    let mut out = Vec::with_capacity(input.len().saturating_mul(4).min(MAX_DECOMPRESSED));
     loop {
-        let n = xz
-            .read(&mut buf)
+        let before_in = stream.total_in() as usize;
+        let before_out = stream.total_out();
+        out.reserve(8192);
+        let status = stream
+            .process_vec(&input[before_in.min(input.len())..], &mut out, xz2::stream::Action::Run)
             .map_err(|e| error(format!("corrupt xz blob: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        if out.len() + n > MAX_DECOMPRESSED {
+        if out.len() > MAX_DECOMPRESSED {
             return Err(error("decompressed blob too large"));
         }
-        out.extend_from_slice(&buf[..n]);
+        if stream.total_in() as usize >= input.len() || status == xz2::stream::Status::StreamEnd {
+            break;
+        }
+        // No input consumed and none produced: the stream is stuck waiting
+        // for bytes that will never come, which is the truncation end.
+        if stream.total_in() as usize == before_in && stream.total_out() == before_out {
+            break;
+        }
     }
     Ok(out)
 }

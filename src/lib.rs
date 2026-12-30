@@ -15,6 +15,9 @@ pub mod fulldata;
 pub mod mapping;
 pub mod session;
 
+#[cfg(test)]
+mod fixture_tests;
+
 use mod_api::{
     self, ClientHost, ClientPacketEvent, ClientPlayerLoggingOutEvent, ClientTickPreEvent, Hooks,
     Identifier, ServerboundPlayPacket,
