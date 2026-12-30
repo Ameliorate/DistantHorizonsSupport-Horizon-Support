@@ -1,5 +1,11 @@
 # DistantHorizonsSupport Horizon Support
 
+> [!WARNING]
+> **This mod is fully vibe-coded.** It was written end to end by an AI agent
+> with no human review of the code. It is tested and verified working (see
+> below), but expect odd design decisions, rough edges and bugs a human
+> author would have caught. Use at your own risk.
+
 Far terrain in [Horizon](https://playhorizon.dev) multiplayer, fed by servers
 running the **Distant Horizons server plugin** (nightly protocol, version 17).
 
