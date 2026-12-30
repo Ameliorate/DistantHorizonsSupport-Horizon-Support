@@ -17,9 +17,9 @@ fn lod_source(
     if game.server_far_terrain().is_some() {
         return value;
     }
-    distant_play_horizons::session::note_dimension(&remote.level);
+    distant_horizons_support_horizon_support::session::note_dimension(&remote.level);
     let biomes = game.res.biomes().index.clone();
-    dph::DphSource::new(
+    dhs::DphSource::new(
         value,
         game.pack.assets.registry,
         biomes,

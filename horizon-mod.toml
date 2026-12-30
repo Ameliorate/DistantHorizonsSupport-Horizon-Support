@@ -1,4 +1,4 @@
-id = "distant_play_horizons"
+id = "distant_horizons_support_horizon_support"
 name = "DistantHorizonsSupport Horizon Support"
 version = "0.1.0"
 description = "Far terrain from servers running the Distant Horizons plugin"
@@ -20,7 +20,7 @@ mixins = "4b21053b491513f3991272cca1898e39889de06c"
 [[native.module]]
 id = "lod"
 file = "crates/horizon-client/src/game/world/world_update.rs"
-name = "dph"
+name = "dhs"
 source = "src/lod_support.rs"
 
 # prepare_lod's `Lod::new(source, ...)` gets the Distant Horizons source on

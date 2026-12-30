@@ -1,5 +1,5 @@
 // The DistantHorizonsSupport Horizon Support far-terrain source, compiled into the game's
-// `world_update` module as a support module (`dph`). Everything that names
+// `world_update` module as a support module (`dhs`). Everything that names
 // the game's own types — `lod::Column`, `BlockStateId`, the registry — lives
 // here; the protocol, session and decoders live in the mod's own crate,
 // which this module calls. Written with full paths throughout: a support
@@ -71,7 +71,7 @@ impl DphSource {
         &self,
         pos: i64,
         dto: &std::sync::Arc<Vec<u8>>,
-        section: &distant_play_horizons::fulldata::Section,
+        section: &distant_horizons_support_horizon_support::fulldata::Section,
     ) -> std::sync::Arc<Vec<ResolvedMapping>> {
         let key = std::sync::Arc::as_ptr(dto) as usize;
         {
@@ -102,7 +102,7 @@ impl DphSource {
             biome: self.plains,
             air: true,
         };
-        let Some(parsed) = distant_play_horizons::mapping::parse(entry) else {
+        let Some(parsed) = distant_horizons_support_horizon_support::mapping::parse(entry) else {
             return air;
         };
         let biome = self
@@ -141,7 +141,7 @@ impl DphSource {
         stride: i32,
         side: usize,
     ) -> Vec<crate::lod::Column> {
-        use distant_play_horizons::session::{self, EnsureError};
+        use distant_horizons_support_horizon_support::session::{self, EnsureError};
         let positions = session::sections_for_tile(x, z, stride);
         let dtos = match session::ensure_sections(&positions) {
             Ok(dtos) => dtos,
@@ -216,7 +216,7 @@ impl DphSource {
         bx: i32,
         bz: i32,
     ) -> crate::lod::Column {
-        use distant_play_horizons::dh;
+        use distant_horizons_support_horizon_support::dh;
         let sx = bx.div_euclid(64);
         let sz = bz.div_euclid(64);
         let pos = dh::pack_section_pos(dh::SECTION_DETAIL, sx, sz);
@@ -225,7 +225,7 @@ impl DphSource {
         };
         let lx = bx.rem_euclid(64) as usize;
         let lz = bz.rem_euclid(64) as usize;
-        let column = lx * distant_play_horizons::fulldata::SIDE + lz;
+        let column = lx * distant_horizons_support_horizon_support::fulldata::SIDE + lz;
         let start = parts.decoded.start[column] as usize;
         let end = start + parts.decoded.count[column] as usize;
         if start >= end || end > parts.decoded.mapping.len() {
@@ -236,7 +236,7 @@ impl DphSource {
 }
 
 struct SectionParts {
-    decoded: std::sync::Arc<distant_play_horizons::fulldata::Section>,
+    decoded: std::sync::Arc<distant_horizons_support_horizon_support::fulldata::Section>,
     mappings: std::sync::Arc<Vec<ResolvedMapping>>,
 }
 
@@ -402,7 +402,7 @@ impl crate::streaming::LodSampler for DphSampler {
         self.fallback.sample(x, z)
     }
     fn grid(&mut self, x: i32, z: i32, stride: i32, side: usize) -> Vec<crate::lod::Column> {
-        if !distant_play_horizons::session::active() {
+        if !distant_horizons_support_horizon_support::session::active() {
             return self.fallback.grid(x, z, stride, side);
         }
         self.source.tile(&mut *self.fallback, x, z, stride, side)
