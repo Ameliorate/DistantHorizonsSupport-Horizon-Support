@@ -1,4 +1,4 @@
-# Distant Play Horizons
+# DistantHorizonsSupport Horizon Support
 
 Far terrain in [Horizon](https://playhorizon.dev) multiplayer, fed by servers
 running the **Distant Horizons server plugin** (nightly protocol, version 17).

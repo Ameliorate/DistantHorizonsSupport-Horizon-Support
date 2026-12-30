@@ -1,4 +1,4 @@
-// The Distant Play Horizons far-terrain source, compiled into the game's
+// The DistantHorizonsSupport Horizon Support far-terrain source, compiled into the game's
 // `world_update` module as a support module (`dph`). Everything that names
 // the game's own types — `lod::Column`, `BlockStateId`, the registry — lives
 // here; the protocol, session and decoders live in the mod's own crate,

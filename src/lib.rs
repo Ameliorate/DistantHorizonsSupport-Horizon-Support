@@ -1,4 +1,4 @@
-//! Distant Play Horizons: a native Horizon mod that plays the Distant Horizons
+//! DistantHorizonsSupport Horizon Support: a native Horizon mod that plays the Distant Horizons
 //! server plugin's protocol (`distant_horizons:msg`, version 17) and feeds the
 //! sections it serves into Horizon's far terrain, so a server running the
 //! plugin shows distant terrain without running Horizon itself.
