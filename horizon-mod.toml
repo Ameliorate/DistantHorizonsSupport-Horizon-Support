@@ -1,0 +1,40 @@
+id = "distant_play_horizons"
+name = "Distant Play Horizons"
+version = "0.1.0"
+description = "Far terrain from servers running the Distant Horizons plugin"
+authors = []
+ported_from = { id = "distant-horizons-server-plugin", version = "0.14.0-nightly", license = "GPL-3.0", url = "https://gitlab.com/distant-horizons-team/distant-horizons-server-plugin" }
+# A native mod: Rust in src/, compiled by the launcher against the game build [native] pins, beside data/ and assets/.
+api = "0.2"
+side = "both"
+# registries: the content api 0.2 manifest line (no content is actually added).
+capabilities = ["registries"]
+
+[native]
+game = "26.4.1"
+horizon = "32847fd831fbc510add5a2596e3350a8df2d0790"
+mixins = "4b21053b491513f3991272cca1898e39889de06c"
+
+# The far-terrain source, compiled into the game's world_update module: it
+# names the game's own `lod` and registry types, which the mod crate cannot.
+[[native.module]]
+id = "lod"
+file = "crates/horizon-client/src/game/world/world_update.rs"
+name = "dph"
+source = "src/lod_support.rs"
+
+# prepare_lod's `Lod::new(source, ...)` gets the Distant Horizons source on
+# remote servers without a `horizon:lod` offer.
+[[native.mixin]]
+id = "lod_source"
+target = "horizon_client::game::world_update::Game<'_>::prepare_lod"
+kind = "MODIFY_ARG"
+selector = "horizon_client::lod::Lod::new"
+require = 1
+ordinal = 0
+argument = 0
+helper = "src/mixins/lod_source.rs"
+bindings = [
+    { name = "game", ty = "&Game<'_>", value = "&*self" },
+    { name = "value", ty = "std::sync::Arc<dyn crate::streaming::LodSource>", value = "$value" },
+]

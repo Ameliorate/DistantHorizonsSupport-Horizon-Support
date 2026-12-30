@@ -1,0 +1,10 @@
+Distant Play Horizons
+
+An independent implementation of the Distant Horizons server plugin's
+nightly wire protocol for the Horizon client.
+
+This project contains no code or assets from the Distant Horizons project or
+the Voxy project. The wire protocol facts implemented here were evidenced
+from publicly available client implementations of the same protocol.
+"Distant Horizons" is the name of its respective project; this mod is not
+affiliated with or endorsed by the Distant Horizons team.
