@@ -155,11 +155,12 @@ pub fn decompress(mode: u8, input: &[u8]) -> Result<Vec<u8>, DecodeError> {
         if out.len() > MAX_DECOMPRESSED {
             return Err(error("decompressed blob too large"));
         }
-        if stream.total_in() as usize >= input.len() || status == xz2::stream::Status::StreamEnd {
+        if status == xz2::stream::Status::StreamEnd {
             break;
         }
-        // No input consumed and none produced: the stream is stuck waiting
-        // for bytes that will never come, which is the truncation end.
+        // The truncation end is no progress, not input exhaustion: liblzma
+        // still emits buffered output after the last input byte is gone, so
+        // the loop feeds the empty slice until a whole pass yields nothing.
         if stream.total_in() as usize == before_in && stream.total_out() == before_out {
             break;
         }

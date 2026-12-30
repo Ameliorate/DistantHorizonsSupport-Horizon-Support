@@ -175,10 +175,14 @@ impl DphSource {
             std::collections::HashMap::new();
         for (index, &pos) in positions.iter().enumerate() {
             let Some(dto) = &dtos[index] else {
+                // The server's own empty answer: legitimately no terrain.
                 continue;
             };
             let Some(decoded) = session::decoded_section(pos, dto) else {
-                continue;
+                // Data the server sent that cannot be decoded: a hole here
+                // would freeze into the tile forever, so the whole tile is
+                // retried once the corrupt section refetches.
+                return Vec::new();
             };
             let mappings = self.resolved_mappings(pos, dto, &decoded);
             sections.insert(pos, SectionParts { decoded, mappings });

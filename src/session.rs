@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 pub const RENDER_DISTANCE_CHUNKS: i32 = 256;
 const MAX_BUFFER_BYTES: usize = 32 << 20;
 const MAX_OPEN_BUFFERS: usize = 256;
-const MAX_SECTIONS: usize = 2048;
+const MAX_SECTIONS: usize = 6144;
 const TILE_WAIT: Duration = Duration::from_secs(10);
 const RETRY_EMPTY_SESSION: Duration = Duration::from_millis(500);
 
@@ -35,17 +35,19 @@ pub static DIAG_DATA: AtomicU64 = AtomicU64::new(0);
 pub static DIAG_EMPTY: AtomicU64 = AtomicU64::new(0);
 pub static DIAG_DECODE_OK: AtomicU64 = AtomicU64::new(0);
 pub static DIAG_DECODE_ERR: AtomicU64 = AtomicU64::new(0);
-pub static DIAG_REQUESTS: AtomicU64 = AtomicU64::new(0);
+pub static DIAG_FAILURES: AtomicU64 = AtomicU64::new(0);
+static DIAG_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 pub fn diag_summary() -> String {
     format!(
-        "configs={} levelinits={} requests={} responses={} data={} empty={} decode_ok={} decode_err={}",
+        "configs={} levelinits={} requests={} responses={} data={} empty={} failures={} decode_ok={} decode_err={}",
         DIAG_CONFIGS.load(Ordering::Relaxed),
         DIAG_LEVELINITS.load(Ordering::Relaxed),
         DIAG_REQUESTS.load(Ordering::Relaxed),
         DIAG_RESPONSES.load(Ordering::Relaxed),
         DIAG_DATA.load(Ordering::Relaxed),
         DIAG_EMPTY.load(Ordering::Relaxed),
+        DIAG_FAILURES.load(Ordering::Relaxed),
         DIAG_DECODE_OK.load(Ordering::Relaxed),
         DIAG_DECODE_ERR.load(Ordering::Relaxed),
     )
@@ -236,15 +238,16 @@ pub fn on_payload(data: &[u8]) {
     };
     let mut state = STATE.lock().unwrap();
     match message {
-        Message::CloseReason(_) => {
+        Message::CloseReason(reason) => {
+            eprintln!("[dhs] server closed the session: {reason}");
             state.terminal = true;
             state.clear_level();
         }
         Message::SessionConfig(config) => {
-            let n = DIAG_CONFIGS.fetch_add(1, Ordering::Relaxed);
-            if *DEBUG_ENABLED && n < 5 {
-                eprintln!("[dhs] session config: {:?}", config);
-            }
+            DIAG_CONFIGS.fetch_add(1, Ordering::Relaxed);
+            // Always logged: once per handshake, and the values decide
+            // everything the session does afterwards.
+            eprintln!("[dhs] session config: {:?}", config);
             state.config = Some(config);
             CHANGED.notify_all();
         }
@@ -254,15 +257,22 @@ pub fn on_payload(data: &[u8]) {
             ..
         } => {
             if state.dimension.as_deref() == Some(dimension.as_str()) {
-                let n = DIAG_LEVELINITS.fetch_add(1, Ordering::Relaxed);
-                if *DEBUG_ENABLED && n < 5 {
-                    eprintln!("[dhs] level init for {dimension}");
-                }
+                DIAG_LEVELINITS.fetch_add(1, Ordering::Relaxed);
+                eprintln!("[dhs] level init for {dimension}");
                 state.level_key = Some(level_key);
                 CHANGED.notify_all();
+            } else {
+                eprintln!(
+                    "[dhs] level init for {dimension} ignored: client is in {:?}",
+                    state.dimension
+                );
             }
         }
         Message::Failure { tracker, kind, .. } => {
+            let fails = DIAG_FAILURES.fetch_add(1, Ordering::Relaxed);
+            if fails < 4 || fails.is_multiple_of(64) {
+                eprintln!("[dhs] section request failed, kind {kind} ({}); {}", fails + 1, diag_summary());
+            }
             if let Some(pos) = state.pending.remove(&tracker) {
                 match kind {
                     dh::FAILURE_OUT_OF_RANGE => {
@@ -365,10 +375,12 @@ pub fn on_payload(data: &[u8]) {
             level_key,
             buffer_id,
         } => {
-            if state.level_key.as_deref() != Some(level_key.as_str()) {
-                return;
-            }
-            if let Some(dto) = state.buffers.remove(&buffer_id)
+            // An update's buffered bytes are a full re-encode of whatever
+            // section the server rebuilt; the position readback is therefore
+            // self-describing. Non-leaf details are filtered out since tiles
+            // only assemble from leaf sections.
+            if state.level_key.as_deref() == Some(level_key.as_str())
+                && let Some(dto) = state.buffers.remove(&buffer_id)
                 && dto.len() >= 8
             {
                 let pos = i64::from_be_bytes(dto[..8].try_into().unwrap());
@@ -454,21 +466,28 @@ pub fn ensure_sections(positions: &[i64]) -> Result<Vec<Option<Arc<Vec<u8>>>>, E
         }) {
             return Err(EnsureError::OutOfRange);
         }
-        if positions.iter().all(|pos| {
+        let all_ready = positions.iter().all(|pos| {
             matches!(
                 state.sections.get(pos).map(|entry| entry.status),
                 Some(EntryStatus::Ready)
             )
-        }) {
-            state.touch = state.touch.wrapping_add(1);
-            let touched = state.touch;
+        });
+        // Every poll touches what the tile already has, not only success:
+        // a coarse tile assembles over many seconds, and untouched sections
+        // are the eviction victims of every other tile arriving meanwhile.
+        state.touch = state.touch.wrapping_add(1);
+        let touched = state.touch;
+        for pos in positions {
+            if let Some(entry) = state.sections.get_mut(pos)
+                && entry.status == EntryStatus::Ready
+            {
+                entry.touched = touched;
+            }
+        }
+        if all_ready {
             let out = positions
                 .iter()
-                .map(|pos| {
-                    let entry = state.sections.get_mut(pos).unwrap();
-                    entry.touched = touched;
-                    entry.data.clone()
-                })
+                .map(|pos| state.sections.get(pos).unwrap().data.clone())
                 .collect();
             return Ok(out);
         }
@@ -533,7 +552,7 @@ static DECODED: std::sync::LazyLock<DecodedCache> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Decoded sections kept across tiles; decoding is the expensive part
 /// (decompression), while conversion is cheap and per-tile.
-const MAX_DECODED: usize = 512;
+const MAX_DECODED: usize = 1024;
 
 /// The decoded form of `dto`, cached by section position while the same DTO
 /// is current. The pointer identity of the stored DTO decides: a partial
@@ -559,9 +578,25 @@ pub fn decoded_section(
         }
         Err(e) => {
             let n = DIAG_DECODE_ERR.fetch_add(1, Ordering::Relaxed);
-            if *DEBUG_ENABLED && (n < 8 || n.is_multiple_of(64)) {
+            if n < 8 || (*DEBUG_ENABLED && n.is_multiple_of(64)) {
                 eprintln!("[dhs] section decode failed: {e}");
             }
+            if *DEBUG_ENABLED && n < 6 {
+                let _ = std::fs::write(format!("/tmp/dhs-bad-dto-{n}.bin"), dto.as_slice());
+            }
+            // The DTO is corrupt beyond use (a reassembly race or wire
+            // damage): drop it so the section is requested again rather
+            // than frozen as a hole in every tile over it.
+            let mut state = STATE.lock().unwrap();
+            if state
+                .sections
+                .get(&pos)
+                .and_then(|entry| entry.data.as_ref())
+                .is_some_and(|cached| Arc::as_ptr(cached) == key as *const Vec<u8>)
+            {
+                state.sections.remove(&pos);
+            }
+            drop(state);
             return None;
         }
     };
