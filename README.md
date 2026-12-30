@@ -66,31 +66,43 @@ voice chat:
 
 This is not a port of the Distant Horizons *client mod* — it is a from-scratch
 implementation of the DH *server plugin* wire protocol feeding Horizon's own
-LOD renderer. Because no end-to-end session with a real DH-nightly server has
-been run, every behaviour row in `PORT.md` is honestly `coded` (written and
-unit-tested) or `adapted`, never `done` by play. Per row:
+LOD renderer.
 
-- **B1 (channel registration), B2 (handshake), B3 (section requests and
-  retries), B4 (split reassembly), B5 (section decoding), B6 (column blob
-  decoding), B7 (mapping strings).** Each is unit-tested against the
-  documented wire facts, but none has been observed against a live server.
-  Wire-format drift in the plugin's nightlies would go unnoticed until the
-  first real connection.
-- **B8 (column conversion).** `adapted`: DH column data (block states,
-  heights, light) is converted into Horizon's span format by invented
-  heuristics — air gaps, surface choice and water handling do not replicate
-  what a real DH client renders. Far terrain should look right; it is not
-  bit-faithful.
-- **B9 (LOD source override).** The mixin row is validated against the
-  `horizon-mixins` tool (the plan applies and its output shape matches what
-  was compile-checked in the pinned game tree), but the launcher's own
-  native-build pipeline has not run it end to end.
+**Live verification (2026-12-30).** The mod was native-built into Horizon
+26.4.1 (pinned commit `32847fd`) together with Earshot by the real launcher
+pipeline (`injections: 1`, both mods in `horizon-native-mods/`) and connected
+to a Paper 26.4.1 server running `DistantHorizonsSupport-0.16.0-SNAPSHOT`
+(protocol v17). Observed end to end:
+
+- `/dhs status` server-side: **"There is 1 player online using Distant
+  Horizons: DhTester"** — the channel registration and handshake complete
+  against the real plugin (B1, B2).
+- Server generation ran at ~11 chunks/second purely in response to this
+  client's requests (B3); no chunk generation happens without a DH client
+  asking.
+- Client LOD state: `source_attempted: true`, 1169 tile samples done, 69k
+  resident far-terrain quads, zero packet decode errors, zero mod errors in
+  the game log (B5, B6, B7 against real server data).
+- Screenshots at render distance **4 chunks** show beach, ocean, hills, lava
+  pools and lakes continuing in correct colours hundreds of blocks to the
+  horizon in every direction — impossible from observed chunks alone (B8, B9).
+- The session survived death, respawn, game-mode switches and teleports with
+  no errors, with Earshot in the same build throughout (B10 partial, B11).
+
+Remaining honest caveats, per row:
+
+- **B4 (split reassembly).** Almost certainly exercised live (multi-part
+  sections dominate real traffic), but not directly instrumented; verified
+  by unit test.
+- **B8 (column conversion).** `adapted`: the conversion heuristics are
+  invented, not observed from a real DH client. Live screenshots show
+  correct biome colours, water and terrain heights, but the output is not
+  bit-faithful to what a real DH client renders.
 - **B10 (session lifetime).** Dimension tracking polls
   `ClientHost::camera().dimension` once per tick rather than reacting to the
-  respawn packet the instant it arrives, so a same-tick read could still see
-  the previous dimension's sections for one tick.
-- **B11 (Earshot coexistence).** Verified by design and channel filtering,
-  not by playing both mods together.
+  respawn packet the instant it arrives. Same-dimension respawn re-handshake
+  was exercised live (the test player died and respawned); actual
+  cross-dimension travel is untested.
 - **B12 (live partial updates).** The update path is written but has no
   independent test beyond the shared reassembly logic; servers that edit
   terrain may not see updates propagate correctly on first use.
@@ -100,8 +112,7 @@ unit-tested) or `adapted`, never `done` by play. Per row:
 
 Also: **no client-side generation.** A real DH client can generate its own
 LODs where the server has none; this mod only displays what the server
-sends. And the `.hmod` in `target/` is packed but unsigned and was not
-produced by the launcher's native pipeline — see Building.
+sends.
 
 ## Layout
 
